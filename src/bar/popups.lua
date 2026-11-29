@@ -95,14 +95,11 @@ local function fondo(cr, w, h, T)
     cairo.stroke(cr)
 end
 
--- Popup slider generico. opts:
---   title  texto cabecera
---   T      tema activo
---   ax     x de anclaje (root)
---   get    fn -> pct 0..1 actual
---   set    fn(pct 0..1)
---   mute   { get = fn, set = fn } opcional (volumen)
-local SL_W = 240
+-- Popup PILAR vertical: sale de la barra justo encima del icono
+-- (referencias: OSD de volumen de GNOME/KDE, waybar pulse popup).
+-- Track vertical: abajo = 0%, arriba = 100%. El ancho es fijo y
+-- pequeno (~56 px); la altura crece si hay boton de mute.
+local P_W = 56
 
 function M.open_slider(opts)
     close()
@@ -115,13 +112,16 @@ function M.open_slider(opts)
     local muted = opts.mute and opts.mute.get() or false
     local dragging = false
 
-    local h = opts.mute and 112 or 84
-    local w = SL_W
+    local h = opts.mute and 236 or 190
+    local w = P_W
     local x, y = posicionar(opts.ax, w, h)
 
-    local TR_X, TR_Y, TR_H = 16, 52, 8
-    local TR_W = w - TR_X * 2
-    local MUTE = { x = 14, y = h - 34, w = 96, h = 24 }
+    -- Geometria del track vertical (coords locales).
+    local TR_MX   = (w - 6) / 2
+    local TR_TOP  = 34
+    local TR_BOT  = h - (opts.mute and 44 or 18)
+    local TR_H    = TR_BOT - TR_TOP
+    local MUTE = opts.mute and { x = 8, y = h - 36, w = w - 16, h = 24 } or nil
 
     local ac  = T.accent_rgb or { 0.3, 0.6, 1.0 }
     local fg  = T.fg_rgb or { 0.9, 0.9, 0.9 }
@@ -129,8 +129,8 @@ function M.open_slider(opts)
     local ug  = T.urgent_rgb or { 0.8, 0.2, 0.2 }
     local sep = T.separator_rgb or { 0.3, 0.3, 0.3 }
 
-    local function apply(mx)
-        local p = (mx - TR_X) / TR_W
+    local function apply(my)
+        local p = 1 - (my - TR_TOP) / TR_H
         pct = math.max(0, math.min(1, p))
         opts.set(pct)
     end
@@ -145,33 +145,34 @@ function M.open_slider(opts)
         disable_q_close = true,
         on_draw = function(cr, cw, ch)
             fondo(cr, cw, ch, T)
-            pango.draw_text(cr, 14, 14, opts.title, "DejaVu Sans Bold 11",
-                { r = fg[1], g = fg[2], b = fg[3] })
-            pango.draw_text(cr, w - 46, 14,
-                tostring(math.floor(pct * 100 + 0.5)) .. "%",
-                "DejaVu Sans Bold 11",
+            -- Porcentaje arriba.
+            local label = tostring(math.floor(pct * 100 + 0.5)) .. "%"
+            local lw = pango.measure(label, "DejaVu Sans Bold 10")
+            pango.draw_text(cr, (cw - lw) / 2, 12, label,
+                "DejaVu Sans Bold 10",
                 { r = mu[1], g = mu[2], b = mu[3] })
+            -- Track vertical.
             cairo.set_rgb(cr, sep[1], sep[2], sep[3])
-            cairo.rounded_rect(cr, TR_X, TR_Y, TR_W, TR_H, TR_H / 2)
+            cairo.rounded_rect(cr, TR_MX, TR_TOP, 6, TR_H, 3)
             cairo.fill(cr)
-            local fill_w = math.max(TR_H, TR_W * pct)
-            cairo.set_rgb(cr, ac[1], ac[2], ac[3])
-            cairo.rounded_rect(cr, TR_X, TR_Y, fill_w, TR_H, TR_H / 2)
+            local fill_h = math.max(6, TR_H * pct)
+            local col = muted and ug or ac
+            cairo.set_rgb(cr, col[1], col[2], col[3])
+            cairo.rounded_rect(cr, TR_MX, TR_BOT - fill_h, 6, fill_h, 3)
             cairo.fill(cr)
-            local hx = math.max(TR_X, math.min(TR_X + TR_W, TR_X + fill_w))
+            local hy = math.max(TR_TOP, math.min(TR_BOT, TR_BOT - fill_h))
             cairo.set_rgb(cr, 1, 1, 1)
-            cairo.arc(cr, hx, TR_Y + TR_H / 2, 7, 0, math.pi * 2)
+            cairo.arc(cr, TR_MX + 3, hy, 8, 0, math.pi * 2)
             cairo.fill(cr)
-            if opts.mute then
-                local col = muted and ug or ac
+            -- Boton de mute (volumen).
+            if MUTE then
                 cairo.set_rgb(cr, col[1], col[2], col[3])
                 cairo.rounded_rect(cr, MUTE.x, MUTE.y, MUTE.w, MUTE.h, 6)
                 cairo.fill(cr)
-                local label = muted and "Silenciar" or "Con sonido"
-                pango.draw_text(cr,
-                    MUTE.x + (MUTE.w - pango.measure(label, "DejaVu Sans 10")) / 2,
-                    MUTE.y + 6, label, "DejaVu Sans 10",
-                    { r = 1, g = 1, b = 1 })
+                local ml = muted and "Mute" or "Sonido"
+                local mlw = pango.measure(ml, "DejaVu Sans 9")
+                pango.draw_text(cr, (cw - mlw) / 2, MUTE.y + 7, ml,
+                    "DejaVu Sans 9", { r = 1, g = 1, b = 1 })
             end
         end,
         on_mouse = function(mx, my, btn)
@@ -180,16 +181,16 @@ function M.open_slider(opts)
                 close()
                 return
             end
-            if opts.mute and my >= MUTE.y then
+            if MUTE and my >= MUTE.y then
                 muted = not muted
                 opts.mute.set(muted)
             else
                 dragging = true
-                apply(mx)
+                apply(my)
             end
         end,
-        on_mouse_move = function(mx)
-            if dragging then apply(mx) end
+        on_mouse_move = function(_, my)
+            if dragging then apply(my) end
         end,
         on_mouse_release = function() dragging = false end,
         on_key = function(key)
