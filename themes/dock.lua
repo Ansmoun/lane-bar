@@ -5,7 +5,7 @@
 return {
     style     = "dock",
     gap       = 12,
-    left      = { "prompt" },
+    left      = {  },
     center    = {},
     right     = {
         { toggle_group = "telemetry", default = "visible",

@@ -292,6 +292,7 @@ function M:_ensure_window()
         srv = self.srv, win = self._win,
         w = self._cur_w, h = self._cur_h,
         radius = 0, ms = ANIM_MS,
+        gate = (function() local ok, g = pcall(require, "animation"); return ok and g or nil end)(), app = "launcher",
     }
     return self._win
 end

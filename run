@@ -13,5 +13,20 @@ else
     echo "run: no se encuentra LaneTK" >&2
     exit 1
 fi
-export LUA_PATH="$APP/?.lua;$APP/?/init.lua;$APP/src/?.lua;$APP/src/?/init.lua;$TK/?.lua;$TK/src/?.lua;$TK/src/?/init.lua;;"
+if [ -n "$LANE_ROOT" ] && [ -d "$LANE_ROOT/lane" ]; then
+    LANE="$LANE_ROOT"
+elif [ "$APP" = "/opt/lane-bar" ] && [ -d "/opt/lane/lane" ]; then
+    LANE="/opt/lane"
+elif [ -d "$HOME/proyectos/lane/lane" ]; then
+    LANE="$HOME/proyectos/lane"
+elif [ -d "/opt/lane/lane" ]; then
+    LANE="/opt/lane"
+else
+    LANE=""
+fi
+LANE_PP=""
+if [ -n "$LANE" ]; then
+    LANE_PP="$LANE/lane/?.lua;$LANE/lane/?/init.lua;"
+fi
+export LUA_PATH="$APP/?.lua;$APP/?/init.lua;$APP/src/?.lua;$APP/src/?/init.lua;${LANE_PP}$TK/?.lua;$TK/src/?.lua;$TK/src/?/init.lua;;"
 exec luajit "$@"

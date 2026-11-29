@@ -6,6 +6,7 @@ local Area  = require("lib.area")
 local cairo = require("lib.cairo")
 local svg   = require("lib.svg")
 local pango = require("lib.pango")
+local xcb   = require("lib.xcb")
 
 local M = {}
 
@@ -89,6 +90,12 @@ end
 function BatteryIcon:set_color(r, g, b)
     if r == nil then self.color = nil
     else self.color = { r, g, b } end
+
+function BatteryIcon:on_mouse_press(mx, my, button)
+    local cb = self._on_click or (self.opts and self.opts.on_click)
+    if button == 1 and cb then cb(self) end
+end
+
     self:damage()
 end
 
@@ -195,7 +202,6 @@ M.clock = function(T, srv)
     local muted_hex = T.muted or "#928374"
     local m_rgb = { G.hex_to_rgba(muted_hex) }
 
-    -- Dos líneas: hora arriba (bold), fecha abajo (muted).
     local time_txt = W.Text.new {
         text = os.date("%H:%M"),
         font = "DejaVu Sans Bold 11",
@@ -217,6 +223,31 @@ M.clock = function(T, srv)
             { widget = date_txt, weight = 0 },
         },
     }
+
+    local _popover = nil
+    local function open_calendar()
+        if _popover and _popover.win and not _popover.win.destroyed then
+            _popover:close(); _popover = nil; return
+        end
+        local Calendar = require("lib.widgets.calendar")
+        local cal = Calendar.new { theme = T }
+        local Popover = require("lib.widgets.popover")
+        _popover = Popover.show(srv, {
+            theme  = T,
+            anchor = grp,
+            side   = "above",
+            gap    = 3,
+            width  = cal.width,
+            height = cal.height,
+            radius = 8,
+            edge_inset = 8,
+            build  = function(cw, ch) return cal end,
+            on_close = function() _popover = nil end,
+        })
+    end
+    time_txt._on_click = open_calendar
+    date_txt._on_click = open_calendar
+
     local timer
     return {
         widget = grp,
@@ -232,6 +263,7 @@ M.clock = function(T, srv)
         end,
         stop = function()
             if timer then timer:cancel(); timer = nil end
+            if _popover then _popover:close(); _popover = nil end
         end,
     }
 end
@@ -261,12 +293,14 @@ M.bat = function(T, srv)
     local hex = (T.telemetry and T.telemetry.battery) or T.accent or "#83a598"
     local rgb = { G.hex_to_rgba(hex) }
     local ico = BatteryIcon.new { color = { 0, 0, 0 }, bw = 22, bh = 11 }
-    if T.usage_crit then ico:set_fill_colors({ G.hex_to_rgba(T.usage_crit) },
-                                             { G.hex_to_rgba(T.usage_warn or T.usage_crit) },
-                                             { G.hex_to_rgba(T.muted or "#928374") })
-    elseif T.usage_warn then ico:set_fill_colors({ G.hex_to_rgba(T.usage_warn) },
-                                                 { G.hex_to_rgba(T.usage_warn) },
-                                                 { G.hex_to_rgba(T.muted or "#928374") })
+    if T.usage_crit then ico:set_fill_colors(
+        { G.hex_to_rgba(T.usage_crit) },
+        { G.hex_to_rgba(T.usage_warn or T.usage_crit) },
+        { G.hex_to_rgba(T.muted or "#928374") })
+    elseif T.usage_warn then ico:set_fill_colors(
+        { G.hex_to_rgba(T.usage_warn) },
+        { G.hex_to_rgba(T.usage_warn) },
+        { G.hex_to_rgba(T.muted or "#928374") })
     end
     local txt = W.Text.new {
         text = "--", font = "DejaVu Sans Bold 10",
@@ -281,6 +315,115 @@ M.bat = function(T, srv)
             { widget = txt, weight = 0 },
         },
     }
+
+    local ROW_H  = 16
+    local PAD    = 8
+    local GAP_Y  = 2
+
+    local function bat_row(label, value, value_hex)
+        local vr, vg, vb = G.hex_to_rgba(value_hex or (T.fg_normal or "#ebdbb2"))
+        return {
+            widget = W.Group.new {
+                orientation = "horizontal",
+                children = {
+                    { widget = W.Text.new {
+                        text = label, font = "DejaVu Sans 9",
+                        r = (T.muted_rgb or {0.57,0.51,0.45})[1],
+                        g = (T.muted_rgb or {0.57,0.51,0.45})[2],
+                        b = (T.muted_rgb or {0.57,0.51,0.45})[3],
+                        align = "left", valign = "center",
+                    }, weight = 1 },
+                    { widget = W.Text.new {
+                        text = value, font = "DejaVu Sans Bold 10",
+                        r = vr, g = vg, b = vb,
+                        align = "right", valign = "center",
+                    }, weight = 0 },
+                },
+            },
+            weight = 0,
+        }
+    end
+
+    local _popover = nil
+    local function open_popover()
+        if _popover and _popover.win and not _popover.win.destroyed then
+            _popover:close(); _popover = nil; return
+        end
+        local s = D.bat.sample()
+        if not s then return end
+
+        local rows = {}
+        -- Carga con color semántico
+        local cap = s.capacity or 0
+        local cap_hex = T.fg_normal or "#ebdbb2"
+        if T.usage_crit and cap <= 15 then cap_hex = T.usage_crit
+        elseif T.usage_warn and cap <= 35 then cap_hex = T.usage_warn end
+        rows[#rows+1] = bat_row("Carga", string.format("%d%%", cap), cap_hex)
+        rows[#rows+1] = bat_row("Estado", s.status or "—")
+        if s.charge_full_pct and s.charge_full_pct > 0 then
+            rows[#rows+1] = bat_row("Salud",
+                string.format("%d%%", s.charge_full_pct))
+        end
+        if s.cycle_count then
+            rows[#rows+1] = bat_row("Ciclos", tostring(s.cycle_count))
+        end
+        if s.temp_c then
+            rows[#rows+1] = bat_row("Temp",
+                string.format("%.1f °C", s.temp_c))
+        end
+        if s.time_hours and s.time_hours > 0 then
+            local hrs  = math.floor(s.time_hours)
+            local mins = math.floor((s.time_hours - hrs) * 60)
+            local verb = (s.status == "Charging") and "para llenar" or "restante"
+            rows[#rows+1] = bat_row("Tiempo " .. verb,
+                string.format("%dh%02dm", hrs, mins))
+        end
+        if s.power_w and s.power_w > 0 then
+            rows[#rows+1] = bat_row("Consumo",
+                string.format("%.2f W", s.power_w))
+        end
+        if s.voltage_now and s.voltage_now > 0 then
+            rows[#rows+1] = bat_row("Voltaje",
+                string.format("%.2f V", s.voltage_now / 1e6))
+        end
+        if s.vendor and s.vendor ~= "?" then
+            rows[#rows+1] = bat_row("Fabricante", s.vendor)
+        end
+        if s.model and s.model ~= "?" then
+            rows[#rows+1] = bat_row("Modelo", s.model)
+        end
+        if s.technology and s.technology ~= "?" then
+            rows[#rows+1] = bat_row("Tecnología", s.technology)
+        end
+
+        local pop_h = PAD * 2 + #rows * ROW_H + (#rows - 1) * GAP_Y
+        local pop_w = 200
+
+        local Popover = require("lib.widgets.popover")
+        _popover = Popover.show(srv, {
+            theme  = T,
+            anchor = grp,
+            side   = "above",
+            gap    = 3,
+            width  = pop_w,
+            height = pop_h,
+            radius = 8,
+            build  = function(cw, ch)
+                return W.Group.new {
+                    orientation = "vertical",
+                    spacing     = GAP_Y,
+                    padding     = PAD,
+                    children    = rows,
+                }
+            end,
+            on_close = function() _popover = nil end,
+        })
+    end
+
+    ico._on_click = open_popover
+    txt._on_click = open_popover
+    grp._on_click = open_popover
+
     local timer
     local function refresh()
         if not D.bat.available() then
@@ -294,9 +437,10 @@ M.bat = function(T, srv)
         ico:set_state(s.capacity / 100, charging)
         txt:set_text(string.format("%d%%", s.capacity))
     end
+
     return {
         widget = grp,
-        color = hex,
+        color  = hex,
         set_fg = function(h)
             local r, g, b = G.hex_to_rgba(h)
             txt:set_color(r, g, b)
@@ -308,6 +452,7 @@ M.bat = function(T, srv)
         end,
         stop = function()
             if timer then timer:cancel(); timer = nil end
+            if _popover then _popover:close(); _popover = nil end
         end,
     }
 end

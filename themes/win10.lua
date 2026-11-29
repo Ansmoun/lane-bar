@@ -33,7 +33,7 @@ return {
 
     left = {
         "start",
-        "prompt",
+        
     },
     center = {
         "tasklist",
