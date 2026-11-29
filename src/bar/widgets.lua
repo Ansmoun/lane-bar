@@ -12,17 +12,23 @@ local M = {}
 
 local ICON_SIZE = 18
 
+local log = require("lib.log")
+
 -- Conecta interaccion a un widget de telemetria que antes era solo
 -- display: rueda para ajustar (dir 4 = subir) y click izquierdo para
 -- abrir su popup. Se instala a nivel de instancia (Icon y Text son
 -- Area-based; window.lua despacha on_wheel/on_mouse_press al hit).
+-- OJO: window.lua los invoca con sintaxis de metodo
+-- (hit:on_wheel(dir)), o sea el PRIMER argumento es self. Sin el _
+-- inicial, dir termina siendo la instancia (tabla) y el valor real
+-- se pierde: la rueda siempre restaria y el click nunca abriria.
 local function attach_control(els, get_cached, set_value, open_popup)
-    local function wheel(dir)
+    local function wheel(_, dir)
         local cur = get_cached()
         if not cur then return end
         set_value(math.max(0, math.min(1, cur + ((dir == 4) and 0.05 or -0.05))))
     end
-    local function press(x, y, btn)
+    local function press(_, x, y, btn)
         if btn == 1 and open_popup then open_popup() end
     end
     for _, el in ipairs(els) do
@@ -33,7 +39,10 @@ end
 
 local function abrir_slider(widget, opts)
     local ax = popups.ancla(widget)
-    if not ax then return end
+    if not ax then
+        log.warn("widgets", "abrir_slider: sin ancla para popup")
+        return
+    end
     opts.ax = ax
     popups.open_slider(opts)
 end
