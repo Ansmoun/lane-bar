@@ -6,10 +6,37 @@ local Area  = require("lib.area")
 local cairo = require("lib.cairo")
 local svg   = require("lib.svg")
 local pango = require("lib.pango")
+local popups = require("bar.popups")
 
 local M = {}
 
 local ICON_SIZE = 18
+
+-- Conecta interaccion a un widget de telemetria que antes era solo
+-- display: rueda para ajustar (dir 4 = subir) y click izquierdo para
+-- abrir su popup. Se instala a nivel de instancia (Icon y Text son
+-- Area-based; window.lua despacha on_wheel/on_mouse_press al hit).
+local function attach_control(els, get_cached, set_value, open_popup)
+    local function wheel(dir)
+        local cur = get_cached()
+        if not cur then return end
+        set_value(math.max(0, math.min(1, cur + ((dir == 4) and 0.05 or -0.05))))
+    end
+    local function press(x, y, btn)
+        if btn == 1 and open_popup then open_popup() end
+    end
+    for _, el in ipairs(els) do
+        el.on_wheel = wheel
+        el.on_mouse_press = press
+    end
+end
+
+local function abrir_slider(widget, opts)
+    local ax = popups.ancla(widget)
+    if not ax then return end
+    opts.ax = ax
+    popups.open_slider(opts)
+end
 
 -- Nombres del helper lib.icons. Algunos widgets usan nombres cortos
 -- ("mem", "bat") que el helper no conoce; los traducimos acá.
@@ -294,6 +321,12 @@ M.bat = function(T, srv)
         ico:set_state(s.capacity / 100, charging)
         txt:set_text(string.format("%d%%", s.capacity))
     end
+    attach_control({ ico, txt }, nil, nil, function()
+        local ax = popups.ancla(ico)
+        if ax then
+            popups.open_battery { T = T, ax = ax, sample = D.bat.sample }
+        end
+    end)
     return {
         widget = grp,
         color = hex,
@@ -312,21 +345,76 @@ M.bat = function(T, srv)
     }
 end
 
-M.bright = simple("bright", "bright", 3000, function()
-    local s = D.brightness.sample(); return s and s.pct
-end, function(v) return string.format("%d%%", math.floor(v * 100)) end)
+M.bright = function(T, srv)
+    local hex = (T.telemetry and T.telemetry.bright) or T.accent or "#fabd2f"
+    local rgb = { G.hex_to_rgba(hex) }
+    local grp, ico, txt = icon_text("bright", "--", rgb)
+    local last
+    local timer
+    local function refresh()
+        local s = D.brightness.sample()
+        if not s then txt:set_text("--"); return end
+        last = s.pct
+        txt:set_text(string.format("%d%%", math.floor(s.pct * 100 + 0.5)))
+    end
+    attach_control({ ico, txt },
+        function() return last end,
+        function(p) last = p; D.brightness.set(p * 100) end,
+        function()
+            abrir_slider(ico, {
+                title = "Brillo", T = T,
+                get = function() return last or 0 end,
+                set = function(p) last = p; D.brightness.set(p * 100) end,
+            })
+        end)
+    return {
+        widget = grp,
+        color = hex,
+        set_fg = fg_apply(ico, txt),
+        start = function()
+            refresh()
+            timer = srv:add_timer(3000, refresh)
+        end,
+        stop = function()
+            if timer then timer:cancel(); timer = nil end
+        end,
+    }
+end
 
 M.vol = function(T, srv)
     local hex = (T.telemetry and T.telemetry.volume) or T.accent or "#af3a03"
     local rgb = { G.hex_to_rgba(hex) }
     local grp, ico, txt = icon_text("vol", "--", rgb)
+    local last
     local timer
     local function refresh()
         local s = D.volume.sample()
         if not s then txt:set_text("--"); return end
+        last = s.pct
         if s.muted then txt:set_text("mute")
         else txt:set_text(string.format("%d%%", math.floor(s.pct * 100))) end
     end
+    local function setter(p)
+        last = p
+        D.volume.set(p)
+    end
+    attach_control({ ico, txt },
+        function() return last end,
+        setter,
+        function()
+            abrir_slider(ico, {
+                title = "Volumen", T = T,
+                get = function() return last or 0 end,
+                set = setter,
+                mute = {
+                    get = function()
+                        local s = D.volume.sample()
+                        return s and s.muted or false
+                    end,
+                    set = function(m) D.volume.set_muted(m) end,
+                },
+            })
+        end)
     return {
         widget = grp,
         color = hex,
