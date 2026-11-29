@@ -7,6 +7,7 @@ local cairo = require("lib.cairo")
 local svg   = require("lib.svg")
 local pango = require("lib.pango")
 local popups = require("bar.popups")
+local ctl   = require("bar.ctl")
 
 local M = {}
 
@@ -356,65 +357,45 @@ end
 
 M.bright = function(T, srv)
     local hex = (T.telemetry and T.telemetry.bright) or T.accent or "#fabd2f"
-    local rgb = { G.hex_to_rgba(hex) }
-    local grp, ico, txt = icon_text("bright", "--", rgb)
-    local last
-    local timer
-    local function refresh()
-        local s = D.brightness.sample()
-        if not s then txt:set_text("--"); return end
-        last = s.pct
-        txt:set_text(string.format("%d%%", math.floor(s.pct * 100 + 0.5)))
-    end
-    attach_control({ ico, txt },
-        function() return last end,
-        function(p) last = p; D.brightness.set(p * 100) end,
-        function()
-            abrir_slider(ico, {
-                title = "Brillo", T = T,
-                get = function() return last or 0 end,
-                set = function(p) last = p; D.brightness.set(p * 100) end,
-            })
-        end)
-    return {
-        widget = grp,
-        color = hex,
-        set_fg = fg_apply(ico, txt),
-        start = function()
-            refresh()
-            timer = srv:add_timer(3000, refresh)
+    return ctl.new {
+        T = T, srv = srv,
+        icon = "bright",
+        color_hex = hex,
+        tick_ms = 3000,
+        get = function()
+            local s = D.brightness.sample()
+            return s and s.pct
         end,
-        stop = function()
-            if timer then timer:cancel(); timer = nil end
-        end,
+        set = function(p) D.brightness.set(p * 100) end,
     }
 end
 
 M.vol = function(T, srv)
     local hex = (T.telemetry and T.telemetry.volume) or T.accent or "#af3a03"
-    local rgb = { G.hex_to_rgba(hex) }
-    local grp, ico, txt = icon_text("vol", "--", rgb)
-    local last
-    local timer
-    local function refresh()
-        local s = D.volume.sample()
-        if not s then txt:set_text("--"); return end
-        last = s.pct
-        if s.muted then txt:set_text("mute")
-        else txt:set_text(string.format("%d%%", math.floor(s.pct * 100))) end
-    end
-    local function setter(p)
-        last = p
-        D.volume.set(p)
-    end
-    attach_control({ ico, txt },
-        function() return last end,
-        setter,
-        function()
-            abrir_slider(ico, {
-                title = "Volumen", T = T,
-                get = function() return last or 0 end,
-                set = setter,
+    return ctl.new {
+        T = T, srv = srv,
+        icon = "vol",
+        color_hex = hex,
+        tick_ms = 2000,
+        get = function()
+            local s = D.volume.sample()
+            return s and s.pct
+        end,
+        set = function(p) D.volume.set(p) end,
+        is_muted = function()
+            local s = D.volume.sample()
+            return s and s.muted or false
+        end,
+        open_popup = function(w)
+            local ax = popups.ancla(w)
+            if not ax then return end
+            popups.open_slider {
+                title = "Volumen", T = T, ax = ax,
+                get = function()
+                    local s = D.volume.sample()
+                    return s and s.pct
+                end,
+                set = function(p) D.volume.set(p) end,
                 mute = {
                     get = function()
                         local s = D.volume.sample()
@@ -422,18 +403,7 @@ M.vol = function(T, srv)
                     end,
                     set = function(m) D.volume.set_muted(m) end,
                 },
-            })
-        end)
-    return {
-        widget = grp,
-        color = hex,
-        set_fg = fg_apply(ico, txt),
-        start = function()
-            refresh()
-            timer = srv:add_timer(2000, refresh)
-        end,
-        stop = function()
-            if timer then timer:cancel(); timer = nil end
+            }
         end,
     }
 end
