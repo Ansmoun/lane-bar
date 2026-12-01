@@ -291,7 +291,7 @@ function M.build(ctx)
         end
 
         -- App
-        local is_sel = (item._ridx ~= nil and item._ridx == st.selected)
+        local is_sel = (idx == st.selected)
         local row_x = CONTENT_PAD_H - 8
         local row_w = width - 2 * (CONTENT_PAD_H - 8)
 
@@ -654,89 +654,47 @@ function M.build(ctx)
     -- plana sin headings.
     local D = require("lib.data.launcher")
 
-    -- Referencia a los items visuales actuales (con headings
-    -- intercalados). update_selection la usa para traducir
-    -- st.selected (índice en st.results) a índice visual. No se
-    -- usa list:get_items() porque ScrollView no expone ese método.
-    local current_items = {}
-
-    -- Contrato con tab.lua:
-    --   * st.selected es índice en st.results (array plano, SIN
-    --     headings). Así on_submit puede hacer st.results[st.selected]
-    --     sin traducir.
-    --   * item._ridx = índice en st.results, para que draw_row y
-    --     update_selection puedan correlacionar visual con estado
-    --     cuando la lista tiene headings intercalados.
-    --
-    -- Con st.query != "": lista plana de resultados de búsqueda.
-    -- Con st.query == "": "Recientes" (top-20 del historial) primero,
-    -- después el resto agrupado alfabéticamente. Si el historial está
-    -- vacío, cae a la agrupación alfabética sola (comportamiento previo).
     local function build_list_items()
         if st.query and st.query ~= "" then
-            for i, e in ipairs(st.results) do e._ridx = i end
             return st.results
         end
+        st.results = D.all_entries()
 
-        -- Recientes: st.groups.recientes es la lista que armó tab.lua
-        -- con Cat.group(all, history_top(20)).
-        local recents = (st.groups and st.groups.recientes) or {}
-
-        -- Resto: todas las apps menos las que ya están en recents.
-        -- Dedupe por nombre (misma clave que by_name en data/launcher).
-        local in_recents = {}
-        for _, e in ipairs(recents) do
-            if e.name then in_recents[e.name:lower()] = true end
-        end
-        local rest = {}
-        for _, e in ipairs(D.all_entries()) do
-            if not (e.name and in_recents[e.name:lower()]) then
-                rest[#rest + 1] = e
+        -- Agrupar por letra.
+        local g = { order = {} }
+        for _, e in ipairs(st.results) do
+            local first = (e.name or "?"):sub(1, 1):upper()
+            if not first:match("[A-Z]") then first = "#" end
+            if not g[first] then
+                g[first] = {}
+                g.order[#g.order + 1] = first
             end
+            g[first][#g[first] + 1] = e
         end
+        table.sort(g.order)
 
-        -- st.results = recents ++ rest, con _ridx alineado al orden.
-        local results = {}
-        for _, e in ipairs(recents) do
-            results[#results + 1] = e
-        end
-        for _, e in ipairs(rest) do
-            results[#results + 1] = e
-        end
-        for i, e in ipairs(results) do e._ridx = i end
-        st.results = results
-
-        -- items visuales: heading "Recientes" + grupo, después
-        -- agrupación alfabética del resto.
         local out = {}
-        if #recents > 0 then
-            -- Sin heading "Recientes": las apps recientes van al
-            -- tope sin etiqueta, seguidas por la agrupación
-            -- alfabética del resto.
-            for _, e in ipairs(recents) do
+        for _, letter in ipairs(g.order) do
+            out[#out + 1] = { kind = "heading", letter = letter }
+            for _, e in ipairs(g[letter]) do
                 out[#out + 1] = e
             end
         end
-        if #rest > 0 then
-            local g = { order = {} }
-            for _, e in ipairs(rest) do
-                local first = (e.name or "?"):sub(1, 1):upper()
-                if not first:match("[A-Z]") then first = "#" end
-                if not g[first] then
-                    g[first] = {}
-                    g.order[#g.order + 1] = first
-                end
-                g[first][#g[first] + 1] = e
-            end
-            table.sort(g.order)
-            for _, letter in ipairs(g.order) do
-                out[#out + 1] = { kind = "heading", letter = letter }
-                for _, e in ipairs(g[letter]) do
-                    out[#out + 1] = e
-                end
-            end
-        end
         return out
+    end
+
+    -- El controlador actualiza st.selected asumiendo lista plana. Acá
+    -- adaptamos: cuando hay headings, la selección debe saltarlos.
+    local function skip_headings(list, idx, dir)
+        local n = #list
+        if n == 0 then return 1 end
+        idx = idx + dir
+        while idx >= 1 and idx <= n do
+            if list[idx].kind ~= "heading" then return idx end
+            idx = idx + dir
+        end
+        -- No hay más items seleccionables en esta dirección.
+        return nil
     end
 
     -- ─── Handle ──────────────────────────────────────────────────
@@ -756,13 +714,15 @@ function M.build(ctx)
 
         update_results = function()
             local items = build_list_items()
-            current_items = items
             list:set_items(items)
             list.offset = 0
             list.hover_idx = -1
-            -- st.selected es índice en st.results, no en items. El
-            -- primer result real es siempre 1 (o 0 si no hay nada).
-            st.selected = 1
+            -- Resetear la selección al primer item seleccionable.
+            local first = nil
+            for i, it in ipairs(items) do
+                if it.kind ~= "heading" then first = i; break end
+            end
+            st.selected = first or 1
             if list.window then list.window:damage_all() end
         end,
 
@@ -771,26 +731,14 @@ function M.build(ctx)
                 local off = list:get_offset()
                 local vh  = list:getHeight()
                 if vh > 0 then
-                    -- Traducir st.selected (índice en st.results) a
-                    -- índice visual (en items, con headings). Recorrer
-                    -- items buscando el que tenga _ridx == st.selected.
-                    local vis_idx = nil
-                    for i, it in ipairs(current_items) do
-                        if it._ridx ~= nil and it._ridx == st.selected then
-                            vis_idx = i
-                            break
-                        end
-                    end
-                    if vis_idx then
-                        local first   = math.floor(off / ROW_H)
-                        local visible = math.max(1, math.floor(vh / ROW_H))
-                        local last    = first + visible - 1
-                        local vi0     = vis_idx - 1
-                        if vi0 < first then
-                            list:set_offset(vi0 * ROW_H)
-                        elseif vi0 > last then
-                            list:set_offset((vi0 - visible + 1) * ROW_H)
-                        end
+                    local first   = math.floor(off / ROW_H)
+                    local visible = math.max(1, math.floor(vh / ROW_H))
+                    local last    = first + visible - 1
+                    local sel0    = st.selected - 1
+                    if sel0 < first then
+                        list:set_offset(sel0 * ROW_H)
+                    elseif sel0 > last then
+                        list:set_offset((sel0 - visible + 1) * ROW_H)
                     end
                 end
                 list.window:damage_all()
@@ -800,7 +748,6 @@ function M.build(ctx)
         update_section = function()
             -- No hay secciones en win10. Solo refrescamos.
             local items = build_list_items()
-            current_items = items
             list:set_items(items)
             list.offset = 0
             if list.window then list.window:damage_all() end
@@ -809,7 +756,6 @@ function M.build(ctx)
         start = function()
             input:set_focused(true)
             local items = build_list_items()
-            current_items = items
             list:set_items(items)
             if list.window then list.window:damage_all() end
         end,

@@ -42,7 +42,7 @@ return {
 
     left = {
         "start",
-        
+        "prompt",
     },
     center = {},
     right = {

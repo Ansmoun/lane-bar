@@ -44,8 +44,7 @@ local Launcher = require("launcher")
 local SPEC_PATH = "layout.lua"
 
 local srv = Server.new { exit_on_empty = false }
-local anim_gate = (function() local ok, g = pcall(require, "animation"); return ok and g or nil end)()
-anim.init(srv, { fps = 60, gate = anim_gate, app = "bar" })
+anim.init(srv, { fps = 60 })
 
 -- [SESSION] Bus de estado compartido con otros satelites LANE.
 -- Publica "dock" (geometria) y consulta "launcher" (open/closed).
@@ -478,7 +477,6 @@ local function rebuild()
             srv = srv, win = bar_win,
             w = geo.w, h = geo.h,
             radius = radius, ms = 220,
-    gate = anim_gate, app = "bar",
         }
     end
     apply_visibility()
