@@ -6,11 +6,47 @@ local Area  = require("lib.area")
 local cairo = require("lib.cairo")
 local svg   = require("lib.svg")
 local pango = require("lib.pango")
-local xcb   = require("lib.xcb")
+local xcb     = require("lib.xcb")
+local popups  = require("bar.popups")
 
 local M = {}
 
 local ICON_SIZE = 18
+
+local log = require("lib.log")
+
+-- Conecta interaccion a un widget de telemetria que antes era solo
+-- display: rueda para ajustar (dir 4 = subir) y click izquierdo para
+-- abrir su popup. Se instala a nivel de instancia (Icon y Text son
+-- Area-based; window.lua despacha on_wheel/on_mouse_press al hit).
+-- OJO: window.lua los invoca con sintaxis de metodo
+-- (hit:on_wheel(dir)), o sea el PRIMER argumento es self. Sin el _
+-- inicial, dir termina siendo la instancia (tabla) y el valor real
+-- se pierde: la rueda siempre restaria y el click nunca abriria.
+local function attach_control(els, get_cached, set_value, open_popup)
+    local function wheel(_, dir)
+        local cur = get_cached()
+        if not cur then return end
+        set_value(math.max(0, math.min(1, cur + ((dir == 4) and 0.05 or -0.05))))
+    end
+    local function press(_, x, y, btn)
+        if btn == 1 and open_popup then open_popup() end
+    end
+    for _, el in ipairs(els) do
+        el.on_wheel = wheel
+        el.on_mouse_press = press
+    end
+end
+
+local function abrir_slider(widget, opts)
+    local ax = popups.ancla(widget)
+    if not ax then
+        log.warn("widgets", "abrir_slider: sin ancla para popup")
+        return
+    end
+    opts.ax = ax
+    popups.open_slider(opts)
+end
 
 -- Nombres del helper lib.icons. Algunos widgets usan nombres cortos
 -- ("mem", "bat") que el helper no conoce; los traducimos acá.
@@ -90,13 +126,12 @@ end
 function BatteryIcon:set_color(r, g, b)
     if r == nil then self.color = nil
     else self.color = { r, g, b } end
+    self:damage()
+end
 
 function BatteryIcon:on_mouse_press(mx, my, button)
     local cb = self._on_click or (self.opts and self.opts.on_click)
     if button == 1 and cb then cb(self) end
-end
-
-    self:damage()
 end
 
 function BatteryIcon:draw(cr)
@@ -245,8 +280,7 @@ M.clock = function(T, srv)
             on_close = function() _popover = nil end,
         })
     end
-    time_txt._on_click = open_calendar
-    date_txt._on_click = open_calendar
+    attach_control({ time_txt, date_txt }, nil, nil, open_calendar)
 
     local timer
     return {
@@ -316,114 +350,6 @@ M.bat = function(T, srv)
         },
     }
 
-    local ROW_H  = 16
-    local PAD    = 8
-    local GAP_Y  = 2
-
-    local function bat_row(label, value, value_hex)
-        local vr, vg, vb = G.hex_to_rgba(value_hex or (T.fg_normal or "#ebdbb2"))
-        return {
-            widget = W.Group.new {
-                orientation = "horizontal",
-                children = {
-                    { widget = W.Text.new {
-                        text = label, font = "DejaVu Sans 9",
-                        r = (T.muted_rgb or {0.57,0.51,0.45})[1],
-                        g = (T.muted_rgb or {0.57,0.51,0.45})[2],
-                        b = (T.muted_rgb or {0.57,0.51,0.45})[3],
-                        align = "left", valign = "center",
-                    }, weight = 1 },
-                    { widget = W.Text.new {
-                        text = value, font = "DejaVu Sans Bold 10",
-                        r = vr, g = vg, b = vb,
-                        align = "right", valign = "center",
-                    }, weight = 0 },
-                },
-            },
-            weight = 0,
-        }
-    end
-
-    local _popover = nil
-    local function open_popover()
-        if _popover and _popover.win and not _popover.win.destroyed then
-            _popover:close(); _popover = nil; return
-        end
-        local s = D.bat.sample()
-        if not s then return end
-
-        local rows = {}
-        -- Carga con color semántico
-        local cap = s.capacity or 0
-        local cap_hex = T.fg_normal or "#ebdbb2"
-        if T.usage_crit and cap <= 15 then cap_hex = T.usage_crit
-        elseif T.usage_warn and cap <= 35 then cap_hex = T.usage_warn end
-        rows[#rows+1] = bat_row("Carga", string.format("%d%%", cap), cap_hex)
-        rows[#rows+1] = bat_row("Estado", s.status or "—")
-        if s.charge_full_pct and s.charge_full_pct > 0 then
-            rows[#rows+1] = bat_row("Salud",
-                string.format("%d%%", s.charge_full_pct))
-        end
-        if s.cycle_count then
-            rows[#rows+1] = bat_row("Ciclos", tostring(s.cycle_count))
-        end
-        if s.temp_c then
-            rows[#rows+1] = bat_row("Temp",
-                string.format("%.1f °C", s.temp_c))
-        end
-        if s.time_hours and s.time_hours > 0 then
-            local hrs  = math.floor(s.time_hours)
-            local mins = math.floor((s.time_hours - hrs) * 60)
-            local verb = (s.status == "Charging") and "para llenar" or "restante"
-            rows[#rows+1] = bat_row("Tiempo " .. verb,
-                string.format("%dh%02dm", hrs, mins))
-        end
-        if s.power_w and s.power_w > 0 then
-            rows[#rows+1] = bat_row("Consumo",
-                string.format("%.2f W", s.power_w))
-        end
-        if s.voltage_now and s.voltage_now > 0 then
-            rows[#rows+1] = bat_row("Voltaje",
-                string.format("%.2f V", s.voltage_now / 1e6))
-        end
-        if s.vendor and s.vendor ~= "?" then
-            rows[#rows+1] = bat_row("Fabricante", s.vendor)
-        end
-        if s.model and s.model ~= "?" then
-            rows[#rows+1] = bat_row("Modelo", s.model)
-        end
-        if s.technology and s.technology ~= "?" then
-            rows[#rows+1] = bat_row("Tecnología", s.technology)
-        end
-
-        local pop_h = PAD * 2 + #rows * ROW_H + (#rows - 1) * GAP_Y
-        local pop_w = 200
-
-        local Popover = require("lib.widgets.popover")
-        _popover = Popover.show(srv, {
-            theme  = T,
-            anchor = grp,
-            side   = "above",
-            gap    = 3,
-            width  = pop_w,
-            height = pop_h,
-            radius = 8,
-            build  = function(cw, ch)
-                return W.Group.new {
-                    orientation = "vertical",
-                    spacing     = GAP_Y,
-                    padding     = PAD,
-                    children    = rows,
-                }
-            end,
-            on_close = function() _popover = nil end,
-        })
-    end
-
-    ico._on_click = open_popover
-    txt._on_click = open_popover
-    grp._on_click = open_popover
-
     local timer
     local function refresh()
         if not D.bat.available() then
@@ -437,7 +363,12 @@ M.bat = function(T, srv)
         ico:set_state(s.capacity / 100, charging)
         txt:set_text(string.format("%d%%", s.capacity))
     end
-
+    attach_control({ ico, txt }, nil, nil, function()
+        local ax = popups.ancla(ico)
+        if ax then
+            popups.open_battery { T = T, ax = ax, sample = D.bat.sample }
+        end
+    end)
     return {
         widget = grp,
         color  = hex,
@@ -457,21 +388,78 @@ M.bat = function(T, srv)
     }
 end
 
-M.bright = simple("bright", "bright", 3000, function()
-    local s = D.brightness.sample(); return s and s.pct
-end, function(v) return string.format("%d%%", math.floor(v * 100)) end)
+M.bright = function(T, srv)
+    local hex = (T.telemetry and T.telemetry.bright) or T.accent or "#fabd2f"
+    local rgb = { G.hex_to_rgba(hex) }
+    local grp, ico, txt = icon_text("bright", "--", rgb)
+    local last
+    local timer
+    local function refresh()
+        local s = D.brightness.sample()
+        if not s then txt:set_text("--"); return end
+        last = s.pct
+        txt:set_text(string.format("%d%%", math.floor(s.pct * 100 + 0.5)))
+    end
+    attach_control({ ico, txt },
+        function() return last end,
+        function(p) last = p; D.brightness.set(p * 100) end,
+        function()
+            abrir_slider(ico, {
+                title = "Brillo", T = T,
+                get = function()
+                    local s = D.brightness.sample()
+                    return s and s.pct
+                end,
+                set = function(p) D.brightness.set(p * 100) end,
+            })
+        end)
+    return {
+        widget = grp,
+        color = hex,
+        set_fg = fg_apply(ico, txt),
+        start = function()
+            refresh()
+            timer = srv:add_timer(3000, refresh)
+        end,
+        stop = function()
+            if timer then timer:cancel(); timer = nil end
+        end,
+    }
+end
 
 M.vol = function(T, srv)
     local hex = (T.telemetry and T.telemetry.volume) or T.accent or "#af3a03"
     local rgb = { G.hex_to_rgba(hex) }
     local grp, ico, txt = icon_text("vol", "--", rgb)
+    local last
     local timer
     local function refresh()
         local s = D.volume.sample()
         if not s then txt:set_text("--"); return end
+        last = s.pct
         if s.muted then txt:set_text("mute")
         else txt:set_text(string.format("%d%%", math.floor(s.pct * 100))) end
     end
+    attach_control({ ico, txt },
+        function() return last end,
+        function(p) last = p; D.volume.set(p) end,
+        function()
+            abrir_slider(ico, {
+                title = "Volumen", T = T,
+                get = function()
+                    local s = D.volume.sample()
+                    return s and s.pct
+                end,
+                set = function(p) D.volume.set(p) end,
+                mute = {
+                    get = function()
+                        local s = D.volume.sample()
+                        return s and s.muted or false
+                    end,
+                    set = function(m) D.volume.set_muted(m) end,
+                },
+            })
+        end)
     return {
         widget = grp,
         color = hex,

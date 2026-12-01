@@ -12,6 +12,7 @@ local widgets  = require("bar.widgets")
 local styles_mod = require("bar.styles")
 local bar_themes = require("themes")
 local unix_socket = require("lib.unix_socket")
+local popups      = require("bar.popups")
 local Icons     = require("lib.icons")
 
 -- Encuentra la raíz de LANE (donde vive icons-src/). Orden:
@@ -44,6 +45,7 @@ local Launcher = require("launcher")
 local SPEC_PATH = "layout.lua"
 
 local srv = Server.new { exit_on_empty = false }
+popups.init(srv)
 local anim_gate = (function() local ok, g = pcall(require, "animation"); return ok and g or nil end)()
 anim.init(srv, { fps = 60, gate = anim_gate, app = "bar" })
 
@@ -272,6 +274,12 @@ local function write_dock_geometry(geo)
     apply_bspc_padding(geo)
 end
 
+-- Forward declaration: follow_pointer (abajo) la usa, pero la
+-- definicion real esta mas adelante en el archivo. Sin esto, el
+-- binding dentro de follow_pointer apunta al global (nil) y cada
+-- tick del timer explota con "attempt to call global".
+local resolve_follow_cursor
+
 local function follow_pointer()
     local cfg = config.get()
     if not resolve_follow_cursor(cfg) then return end
@@ -390,7 +398,7 @@ end
 --
 -- El config permite nil (usa el tema). El tema puede omitir el
 -- campo (usa el default histórico: true y "cursor").
-local function resolve_follow_cursor(cfg)
+function resolve_follow_cursor(cfg)
     if cfg.bar.follow_cursor ~= nil then return cfg.bar.follow_cursor end
     if SPEC.follow_cursor ~= nil then return SPEC.follow_cursor end
     return true
@@ -457,9 +465,11 @@ local function rebuild()
             end
         end,
         on_close = function()
+            popups.close()
             if not stopping then stop_widgets() end
         end,
     })
+    popups.set_window(bar_win)
     bar_win:set_root(bar.widget)
     bar_data = bar
     bar_starts = bar.starts
