@@ -25,6 +25,7 @@ local log = require("lib.log")
 -- se pierde: la rueda siempre restaria y el click nunca abriria.
 local function attach_control(els, get_cached, set_value, open_popup)
     local function wheel(_, dir)
+        if not get_cached or not set_value then return end
         local cur = get_cached()
         if not cur then return end
         set_value(math.max(0, math.min(1, cur + ((dir == 4) and 0.05 or -0.05))))
